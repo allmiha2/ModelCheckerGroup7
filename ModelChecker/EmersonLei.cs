@@ -6,7 +6,7 @@ using System.Linq;
 
 namespace ModelChecker
 {
-    public class EmersonLei
+    public class EmersonLei : IModelChecker
     {
         private readonly Lts lts;
 
@@ -19,6 +19,9 @@ namespace ModelChecker
         private readonly Dictionary<string, List<string>> resetLists = new();
 
         private long fixedPointIterations;
+
+        // Total number of fixpoint iterations of the last Check.
+        public long Iterations => fixedPointIterations;
 
         private enum Sign
         {

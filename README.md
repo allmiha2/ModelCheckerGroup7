@@ -1,5 +1,13 @@
 # ModelCheckerGroup7
 
+All options: `--naive` (default) or `--el` picks the algorithm. `--no-states` and `--csv` apply to a single check.
+
+## Check one LTS against one formula
+
+```powershell
+dotnet run --project ModelChecker -- examples/lecture.aut examples/phi.mcf --el
+```
+
 ## Run multiple testcases
 
 Pass the path to a folder containing one subfolder per testcase. Each testcase folder must contain one `test.aut` and one or more formula files with the `.mcf` extension:
@@ -19,7 +27,7 @@ Testcases/
 Run the checker and print results to the console:
 
 ```powershell
-dotnet run --project ModelChecker -- "C:\path\to\Testcases"
+dotnet run --project ModelChecker -- "C:\path\to\Testcases" --el
 ```
 
 Optionally provide a second path to save the same report to a file:

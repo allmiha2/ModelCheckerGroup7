@@ -1,124 +1,115 @@
-﻿using System.Text;
+﻿using System.Diagnostics;
+using System.Text;
 
 namespace ModelChecker
 {
-    internal class Program
+    public static class Program
     {
-        private static int Main(string[] args)
+        private const string Usage =
+            "usage: ModelChecker <lts.aut> <formula.mcf> [--naive | --el] [--no-states] [--csv]\n" +
+            "       ModelChecker <testcases-folder> [results-file] [--naive | --el]\n" +
+            "  --naive      naive algorithm (default)\n" +
+            "  --el         Emerson-Lei algorithm\n" +
+            "  --no-states  do not print the satisfying states\n" +
+            "  --csv        one line: lts,formula,algorithm,initial_holds,iterations,num_satisfying,ms";
+
+        public static int Main(string[] args)
         {
-            if (args.Length < 1 || args.Length > 2)
+            bool naive = !args.Contains("--el");
+            bool printStates = !args.Contains("--no-states");
+            bool csv = args.Contains("--csv");
+            string[] files = args.Where(a => !a.StartsWith("-")).ToArray();
+
+            if (files.Length == 0 || files.Length > 2)
             {
-                Console.Error.WriteLine("Usage: ModelChecker <testcases-folder> [results-file]");
+                Console.Error.WriteLine(Usage);
                 return 2;
             }
 
-            string testCasesPath = Path.GetFullPath(args[0]);
-            if (!Directory.Exists(testCasesPath))
-            {
-                Console.Error.WriteLine($"Testcases folder does not exist: {testCasesPath}");
-                return 2;
-            }
-
-            string[] testCaseDirectories;
             try
             {
-                testCaseDirectories = Directory
-                    .EnumerateDirectories(testCasesPath)
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+                if (Directory.Exists(files[0]))
+                    return RunFolder(files[0], files.Length == 2 ? files[1] : null, naive);
+                if (files.Length != 2)
+                    throw new ArgumentException("an LTS file and a formula file are required");
+                RunSingle(files[0], files[1], naive, printStates, csv);
+                return 0;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception e)
             {
-                Console.Error.WriteLine($"Could not read testcases folder: {ex.Message}");
+                Console.Error.WriteLine($"error: {e.Message}");
                 return 2;
             }
-
-            if (testCaseDirectories.Length == 0)
-            {
-                Console.Error.WriteLine($"No testcase folders found in: {testCasesPath}");
-                return 2;
-            }
-
-            var reports = new List<string>();
-            int passed = 0;
-            int failed = 0;
-
-            foreach (string testCaseDirectory in testCaseDirectories)
-            {
-                (string report, int casePassed, int caseFailed) = RunTestCase(testCaseDirectory);
-                reports.Add(report);
-                passed += casePassed;
-                failed += caseFailed;
-            }
-
-            reports.Add($"Summary: {passed} formulas passed, {failed} failed.");
-            string output = string.Join(Environment.NewLine + Environment.NewLine, reports);
-
-            Console.WriteLine(output);
-
-            if (args.Length == 2)
-            {
-                try
-                {
-                    File.WriteAllText(Path.GetFullPath(args[1]), output + Environment.NewLine, Encoding.UTF8);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-                {
-                    Console.Error.WriteLine($"Could not write results file: {ex.Message}");
-                    return 1;
-                }
-            }
-
-            return failed == 0 ? 0 : 1;
         }
 
-        private static (string Report, int Passed, int Failed) RunTestCase(string testCaseDirectory)
+        private static IModelChecker CreateChecker(Lts lts, bool naive) =>
+            naive ? new NaiveChecker(lts) : new EmersonLei(lts);
+
+        // One LTS and one formula.
+        private static void RunSingle(string ltsPath, string formulaPath, bool naive, bool printStates, bool csv)
         {
-            string testCaseName = Path.GetFileName(testCaseDirectory);
-            string modelPath = Path.Combine(testCaseDirectory, "test.aut");
-            var report = new StringBuilder().AppendLine($"Testcase: {testCaseName}");
+            Lts lts = AutParser.ParseFile(ltsPath);
+            Formula formula = FormulaParser.ParseFile(formulaPath);
+            IModelChecker checker = CreateChecker(lts, naive);
 
-            try
+            var timer = Stopwatch.StartNew();
+            HashSet<int> result = checker.Check(formula).SatisfyingStates;
+            timer.Stop();
+            bool initialHolds = result.Contains(lts.InitialState);
+            string algorithm = naive ? "naive" : "el";
+
+            if (csv)
             {
-                if (!File.Exists(modelPath))
-                    throw new FileNotFoundException("Required file 'test.aut' was not found.", modelPath);
+                Console.WriteLine(string.Join(",", Path.GetFileName(ltsPath), Path.GetFileName(formulaPath),
+                    algorithm, initialHolds, checker.Iterations, result.Count, timer.ElapsedMilliseconds));
+                return;
+            }
+            Console.WriteLine($"LTS:        {ltsPath} ({lts.NumStates} states, initial state {lts.InitialState})");
+            Console.WriteLine($"Formula:    {formulaPath} (nesting depth {formula.NestingDepth})");
+            Console.WriteLine($"Algorithm:  {algorithm}");
+            Console.WriteLine($"Iterations: {checker.Iterations}");
+            Console.WriteLine($"Initial state satisfies formula: {initialHolds}");
+            Console.WriteLine(printStates
+                ? $"States satisfying formula ({result.Count}): {{{string.Join(", ", result.Order())}}}"
+                : $"States satisfying formula: {result.Count}");
+            Console.WriteLine($"Time:       {timer.ElapsedMilliseconds} ms");
+        }
 
-                string[] formulaPaths = Directory
-                    .EnumerateFiles(testCaseDirectory, "*.mcf")
-                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+        // A folder with one subfolder per testcase, each holding test.aut and *.mcf files.
+        private static int RunFolder(string folder, string? resultsFile, bool naive)
+        {
+            var report = new StringBuilder();
+            int passed = 0, failed = 0;
 
-                Lts lts = AutParser.ParseFile(modelPath);
-                int passed = 0;
-                int failed = 0;
-
-                foreach (string formulaPath in formulaPaths)
+            foreach (string dir in Directory.GetDirectories(folder).Order())
+            {
+                report.AppendLine($"Testcase: {Path.GetFileName(dir)}");
+                try
                 {
-                    report.AppendLine($"Formula: {Path.GetFileName(formulaPath)}");
-                    try
+                    Lts lts = AutParser.ParseFile(Path.Combine(dir, "test.aut"));
+                    foreach (string formulaPath in Directory.GetFiles(dir, "*.mcf").Order())
                     {
-                        Formula formula = FormulaParser.ParseFile(formulaPath);
-                        ModelCheckingResult result = new EmersonLei(lts).Check(formula);
-
-                        report.AppendLine($"-> Satisfying states: {string.Join(", ", result.SatisfyingStates.OrderBy(state => state))}");
-                        report.AppendLine($"-> Fixpoint iterations: {result.FixpointIterations}");
-                        report.AppendLine($"-> Initial state satisfies formula: {result.SatisfyingStates.Contains(lts.InitialState)}");
-                        passed++;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or OverflowException or InvalidOperationException)
-                    {
-                        report.AppendLine($"    Error: {ex.Message}");
-                        failed++;
+                        report.AppendLine($"Formula: {Path.GetFileName(formulaPath)}");
+                        try
+                        {
+                            var result = CreateChecker(lts, naive).Check(FormulaParser.ParseFile(formulaPath));
+                            report.AppendLine($"-> Satisfying states: {string.Join(", ", result.SatisfyingStates.Order())}");
+                            report.AppendLine($"-> Fixpoint iterations: {result.FixpointIterations}");
+                            report.AppendLine($"-> Initial state satisfies formula: {result.SatisfyingStates.Contains(lts.InitialState)}");
+                            passed++;
+                        }
+                        catch (Exception e) { report.AppendLine($"    Error: {e.Message}"); failed++; }
                     }
                 }
+                catch (Exception e) { report.AppendLine($"Error: {e.Message}"); failed++; }
+                report.AppendLine();
+            }
 
-                return (report.ToString().TrimEnd(), passed, failed);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or OverflowException or InvalidOperationException)
-            {
-                report.Append($"Error: {ex.Message}");
-                return (report.ToString(), 0, 1);
-            }
+            report.Append($"Summary: {passed} formulas passed, {failed} failed.");
+            Console.WriteLine(report);
+            if (resultsFile != null)
+                File.WriteAllText(resultsFile, report + Environment.NewLine);
+            return failed == 0 ? 0 : 1;
         }
     }
 }
