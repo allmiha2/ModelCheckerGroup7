@@ -233,7 +233,6 @@ namespace ModelChecker
                 if (!char.IsWhiteSpace(Cur) && Cur != '%') throw Error("whitespace");
                 SkipWhitespace();
             }
-
         }
     }
 }
