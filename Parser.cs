@@ -38,7 +38,22 @@ namespace ModelChecker
         }
     }
 
-    public abstract record Formula;
+    public abstract record Formula
+    {
+        public int NestingDepth => this switch
+        {
+            True => 0,
+            False => 0,
+            Var => 0,
+            And a => Math.Max(a.Left.NestingDepth, a.Right.NestingDepth),
+            Or o => Math.Max(o.Left.NestingDepth, o.Right.NestingDepth),
+            Diamond d => d.Sub.NestingDepth,
+            Box b => b.Sub.NestingDepth,
+            Mu m => 1 + m.Sub.NestingDepth,
+            Nu n => 1 + n.Sub.NestingDepth,
+            _ => 0
+        };
+    }
     public sealed record True : Formula;
     public sealed record False : Formula;
     public sealed record Var(string Name) : Formula;
@@ -218,6 +233,7 @@ namespace ModelChecker
                 if (!char.IsWhiteSpace(Cur) && Cur != '%') throw Error("whitespace");
                 SkipWhitespace();
             }
+
         }
     }
 }
